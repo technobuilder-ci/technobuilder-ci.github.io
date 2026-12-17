@@ -148,6 +148,7 @@
     lessonTasks: store.get(LS.lessonTasks, {}),
     lesson: null,
     busy: false,
+    busySince: 0,
     team: false,
     teamData: null
   };
@@ -692,7 +693,7 @@
         (m.action && m.action.type === 'retry' ? '<div class="row"><button class="btn ghost sm" type="button" data-retry="' + idxOf.get(m) + '">حاول تاني</button></div>' : '') +
         '<div class="meta">' + (m.demo ? '<span class="tag-demo">تجريبي</span>' : '') + esc(m.time || '') + '</div></div>';
     });
-    if (state.busy) html += '<div class="msg mgr"><div class="typing"><i></i><i></i><i></i></div></div>';
+    if (state.busy) html += '<div class="msg mgr"><div class="typing"><i></i><i></i><i></i></div><div class="meta">' + esc(busyNote()) + '</div></div>';
     box.innerHTML = html;
     box.scrollTop = box.scrollHeight;
     const nm = $('#mgrName'), av = $('#mgrAvatar'), st = $('#mgrState');
@@ -1067,7 +1068,7 @@
     const body = {
       system_instruction: { parts: [{ text: sysPrompt(state.who) }] },
       contents: history.map(m => ({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.text }] })),
-      generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: budget }
+      generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: budget, thinkingConfig: { thinkingBudget: 0 } }
     };
     let lastErr = null;
     for (const model of list) {
@@ -1462,6 +1463,116 @@
     renderChat();
   }
 
+  /* ---------- ستريمنج: الكلام بيظهر وهو بيتكتب ---------- */
+  let renderT = 0;
+  function scheduleRender() {
+    if (renderT) return;
+    renderT = setTimeout(function () { renderT = 0; renderChat(); }, 140);
+  }
+  function busyNote() {
+    const el = (Date.now() - (state.busySince || Date.now())) / 1000;
+    if (el < 7) return 'بيفكر…';
+    if (el < 20) return 'لسه بيجهز الرد… (' + num(Math.round(el)) + ' ثانية)';
+    return 'الرد بياخد وقت — استنى شوية أو ابعت تاني';
+  }
+
+  async function streamGemini(model, key, body, onChunk) {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model +
+      ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(key);
+    let r;
+    try {
+      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abortSignal(22000) });
+    } catch (e) {
+      const nm = (e && e.name) || 'Error';
+      if (nm === 'AbortError') throw new Error('net|جوجل ماردتش في الوقت المناسب · الموديل: ' + model);
+      throw new Error('net|مش قادر أوصل لـ Gemini. ' + nm + ' · الموديل: ' + model);
+    }
+    if (!r.ok) {
+      let raw = '';
+      try { raw = await r.text(); } catch (e) { raw = ''; }
+      let gmsg = raw.slice(0, 220);
+      try { const j = JSON.parse(raw); gmsg = (j.error && j.error.message) || gmsg; } catch (e) { }
+      const err = new Error('http|HTTP ' + r.status + ' · ' + (gmsg || 'من غير رسالة') + ' · الموديل: ' + model);
+      err.status = r.status; err.gmsg = gmsg; err.model = model;
+      throw err;
+    }
+    if (!r.body || !r.body.getReader) throw new Error('net|المتصفح مش بيدعم الستريمنج');
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '', text = '', finish = '';
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) > -1) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (line.indexOf('data:') !== 0) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let j = null;
+        try { j = JSON.parse(payload); } catch (e) { continue; }
+        const cand = (j.candidates || [])[0];
+        const parts = (cand && cand.content && cand.content.parts) || [];
+        const piece = parts.map(function (x) { return x.text || ''; }).join('');
+        if (piece) { text += piece; onChunk(piece); }
+        if (cand && cand.finishReason) finish = cand.finishReason;
+      }
+    }
+    return { text: text, finishReason: finish, model: model };
+  }
+
+  async function callGeminiStream(history, opts, onChunk) {
+    const key = cleanKey(state.key);
+    if (!key) throw new Error('nokey');
+    const list = await resolveModels(key);
+    const body = {
+      system_instruction: { parts: [{ text: sysPrompt(state.who) }] },
+      contents: history.map(function (m) { return { role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.text }] }; }),
+      generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: (opts && opts.maxTokens) || 2048, thinkingConfig: { thinkingBudget: 0 } }
+    };
+    let lastErr = null;
+    for (const model of list) {
+      try {
+        const out = await streamGemini(model, key, body, onChunk);
+        if (out.text) { store.set('hq.model.v1', model); return out; }
+        lastErr = new Error('empty|جوجل رجعت رد فاضي · الموديل: ' + model);
+      } catch (e) {
+        console.warn('[hq] stream', model, e && e.message);
+        if (e.status === 400 && /thinking/i.test(e.gmsg || '')) {
+          delete body.generationConfig.thinkingConfig;
+          try {
+            const out2 = await streamGemini(model, key, body, onChunk);
+            if (out2.text) { store.set('hq.model.v1', model); return out2; }
+          } catch (e2) { e = e2; }
+        }
+        if (e.status === 400 && /api key not valid|invalid api key|api_key_invalid/i.test(e.gmsg || '')) throw new Error('badkey|المفتاح مش مقبول من جوجل: ' + (e.gmsg || ''));
+        if (e.status === 403) throw new Error('badkey|جوجل رفضت المفتاح (403): ' + (e.gmsg || ''));
+        lastErr = e;
+        continue;
+      }
+    }
+    throw lastErr || new Error('model|كل الموديلات فشلت');
+  }
+
+  function errText(e) {
+    const rawMsg = (e && e.message) || '';
+    if (rawMsg === 'timeout') return 'معلش، الرد اتأخر أكتر من ٢٥ ثانية. جرّب تاني بالزرار تحت.';
+    const bar = rawMsg.indexOf('|');
+    const code = bar > -1 ? rawMsg.slice(0, bar) : rawMsg;
+    const detail = bar > -1 ? rawMsg.slice(bar + 1) : '';
+    const map = {
+      badkey: 'المفتاح اللي في الإعدادات مش مقبول من جوجل دلوقتي. راجع الإعدادات أو اعمل مفتاح جديد.',
+      quota: 'المفتاح وصل حد الاستخدام المجاني دلوقتي. استنى دقيقة وجرّب تاني.',
+      model: 'موديل Gemini مش متاح لحسابك في اللحظة دي. جرّب تاني بعد شوية.',
+      net: 'مش قادر أوصل لـ Gemini. اتأكد إن النت شغال وجرّب تاني.',
+      nokey: 'محتاج مفتاح Gemini من الإعدادات عشان أرد عليك.',
+      empty: 'جوجل مردتش بأي كلام. جرّب تكتب السؤال بشكل تاني.'
+    };
+    return map[code] || ('حصلت مشكلة وأنا بجيب الرد. جرّب تاني بالزرار تحت.' + (detail ? ' (' + detail + ')' : ''));
+  }
+
   async function send(text) {
     text = (text || '').trim();
     if (!text || state.busy) return;
@@ -1471,51 +1582,69 @@
     }
     $('#input').value = ''; autoGrow();
     pushMsg('user', text);
-    state.busy = true; renderChat();
+    state.busy = true; state.busySince = Date.now(); renderChat();
 
     let reply = null;
+    let live = null;
+
     try {
       if (!state.key) {
-        /* مفيش مفتاح: رد فوري وواضح بدل ما المؤشر يلف */
         reply = {
           text: 'محتاج مفتاح Gemini عشان أرد عليك. المفتاح مجاني من Google AI Studio وبيتحفظ على جهازك بس — ضيفه من الإعدادات وأنا أرد على طول.',
           action: { type: 'settings' }, quiet: true
         };
       } else {
+        live = {
+          who: state.who || 'manager', role: 'mgr', text: '', time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+          demo: false, cut: false, streaming: true, action: null
+        };
+        state.chat.push(live);
+        renderChat();
         try {
-          const hist = state.chat.filter(m => m.text && (m.who || 'manager') === (state.who || 'manager')).slice(-10).map(m => ({ role: m.role, text: m.text }));
-          const full = await withTimeout(callGeminiFull(hist), 20000);
-          reply = { text: full.text, cut: full.truncated };
+          const hist = state.chat
+            .filter(function (m) { return m !== live && m.text && (m.who || 'manager') === (state.who || 'manager'); })
+            .slice(-10).map(function (m) { return { role: m.role, text: m.text }; });
+          const r = await withTimeout(callGeminiStream(hist, {}, function (delta) {
+            live.text += delta;
+            scheduleRender();
+          }), 25000);
+          if (!live.text) live.text = (r && r.text) || '';
+          live.streaming = false;
+          live.cut = !!(r && r.finishReason === 'MAX_TOKENS');
+          if (!live.text) throw new Error('empty|');
         } catch (e) {
           console.warn('[hq] chat error', e && e.message);
-          const rawMsg = (e && e.message) || '';
-          const bar = rawMsg.indexOf('|');
-          const code = bar > -1 ? rawMsg.slice(0, bar) : rawMsg;
-          const detail = bar > -1 ? rawMsg.slice(bar + 1) : '';
-          const map = {
-            badkey: 'المفتاح اللي في الإعدادات مش مقبول من جوجل. راجع إنك نسخته كامل، أو اعمل مفتاح جديد من AI Studio وحطه تاني.',
-            quota: 'المفتاح وصل حد الاستخدام المجاني دلوقتي. استنى دقيقة وجرّب تاني.',
-            model: 'موديل Gemini مش متاح لحسابك في اللحظة دي. حدّث الصفحة وجرّب تاني، ولو فضلت المشكلة قوللي وأنا أظبط الموديل.',
-            net: 'مش قادر أوصل لـ Gemini. اتأكد إن النت شغال وجرّب تاني.',
-            nokey: 'مفيش مفتاح محفوظ. حطه من الإعدادات الأول.',
-            empty: 'جوجل مردتش بأي كلام. جرّب تكتب السؤال بشكل تاني.',
-            timeout: 'معلش، ماردتش في الوقت المناسب (أكتر من ٢٠ ثانية). جرّب تاني بالزرار تحت، ولو بتتكرر اتأكد من النت.'
-          };
-          reply = {
-            text: detail ? ('مش قدرت أكمّل الرد. التفاصيل: ' + detail) : (map[code] || 'جوجل ردت بخطأ مش متوقع. جرّب تاني بعد شوية، ولو فضلت المشكلة قوللي.'),
-            err: true,
-            action: { type: 'retry', text: text }
-          };
+          live.streaming = false;
+          if (live.text) {
+            live.cut = true;
+            live.action = { type: 'retry', text: text };
+          } else {
+            state.chat = state.chat.filter(function (m) { return m !== live; });
+            reply = { text: errText(e), err: true, action: { type: 'retry', text: text } };
+          }
         }
       }
     } catch (e) {
       console.warn('[hq] send error', e && e.message);
-      reply = { text: 'حصلت مشكلة وأنا بجهز الرد. جرّب تاني بالزرار تحت.', err: true, action: { type: 'retry', text: text } };
+      if (live) state.chat = state.chat.filter(function (m) { return m !== live; });
+      reply = { text: errText(e), err: true, action: { type: 'retry', text: text } };
     } finally {
-      state.busy = false;
+      state.busy = false; state.busySince = 0;
     }
 
-    const parsed = extractTasks((reply && reply.text) || '');
+    if (live && !reply) {
+      const parsedLive = extractTasks(live.text || '');
+      live.text = parsedLive.text || live.text;
+      parsedLive.tasks.forEach(addTaskFromManager);
+      store.set(LS.chat, state.chat);
+      renderChat();
+      if (parsedLive.tasks.length) { renderTasks(); renderReports(); renderTeam(); toast(manager.name + ' وزّع ' + num(parsedLive.tasks.length) + ' مهمة على الفريق'); }
+      speak(parsedLive.text, state.who);
+      return;
+    }
+
+    if (!reply) reply = { text: 'حصلت مشكلة وأنا بجهز الرد. جرّب تاني بالزرار تحت.', err: true, action: { type: 'retry', text: text } };
+    const parsed = extractTasks(reply.text || '');
     (reply.tasks || []).concat(parsed.tasks).forEach(addTaskFromManager);
     pushMsg('mgr', parsed.text || '…', reply.demo, reply.cut, reply.action);
     if (parsed.tasks.length || (reply.tasks || []).length) {
@@ -1964,6 +2093,7 @@
 
   /* ===================== إقلاع ===================== */
   function boot() {
+    setInterval(function () { if (state.busy) renderChat(); }, 2000);
     $('#coName').textContent = C.name || 'الشركة';
     $('#coTag').textContent = C.tagline || 'مقر الوكلاء';
     $('#mgrName').textContent = manager.name;
