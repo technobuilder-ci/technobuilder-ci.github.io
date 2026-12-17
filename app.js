@@ -163,6 +163,20 @@
   }
 
   /* ---------- أدوات ---------- */
+  function abortSignal(ms) {
+    try {
+      const c = new AbortController();
+      setTimeout(function () { try { c.abort(); } catch (e) { } }, ms);
+      return c.signal;
+    } catch (e) { return undefined; }
+  }
+  function withTimeout(p, ms) {
+    return new Promise(function (resolve, reject) {
+      const t = setTimeout(function () { reject(new Error('timeout')); }, ms);
+      p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+    });
+  }
+
   let toastT = 0;
   function toast(msg) {
     const el = $('#toast'); el.textContent = msg; el.hidden = false;
@@ -654,7 +668,7 @@
     const mine = state.chat.filter(m => (m.who || 'manager') === who);
     let html = '';
     if (!state.key) {
-      html += '<div class="banner"><b>الشات محتاج مفتاح Gemini.</b> ضيفه من الإعدادات (بيتخزن على جهازك بس). لحد ساعتها ' + esc(person.name) + ' بيرد ببيانات تجريبية من ملف الشركة.</div>';
+      html += '<div class="banner"><b>الشات محتاج مفتاح Gemini.</b> ضيفه من الإعدادات (بيتخزن على جهازك بس) و' + esc(person.name) + ' هيرد عليك على طول.</div>';
     }
     if (who !== 'manager') {
       html += '<div class="sugs"><button class="sug" data-talk="manager" type="button">كلّم ' + esc(manager.name) + ' المدير</button></div>';
@@ -674,6 +688,8 @@
       html += '<div class="msg ' + (m.role === 'user' ? 'me' : 'mgr') + '"><div class="bub">' + (m.role === 'user' ? esc(m.text) : md(m.text)) + '</div>' +
         (m.cut ? '<div class="msg-cut"><b>الرد اتقطع</b> قبل ما يخلص.' +
           (state.busy ? '' : ' <button class="btn ghost sm" type="button" data-continue="' + idxOf.get(m) + '">كمّل الرد</button>') + '</div>' : '') +
+        (m.action && m.action.type === 'settings' ? '<div class="row"><button class="btn primary sm" type="button" data-open-settings="1">افتح الإعدادات</button></div>' : '') +
+        (m.action && m.action.type === 'retry' ? '<div class="row"><button class="btn ghost sm" type="button" data-retry="' + idxOf.get(m) + '">حاول تاني</button></div>' : '') +
         '<div class="meta">' + (m.demo ? '<span class="tag-demo">تجريبي</span>' : '') + esc(m.time || '') + '</div></div>';
     });
     if (state.busy) html += '<div class="msg mgr"><div class="typing"><i></i><i></i><i></i></div></div>';
@@ -685,8 +701,8 @@
     if (st) st.textContent = person.role;
   }
 
-  function pushMsg(role, text, demo, cut) {
-    state.chat.push({ who: state.who || 'manager', role: role, text: text, time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }), demo: !!demo, cut: !!cut });
+  function pushMsg(role, text, demo, cut, action) {
+    state.chat.push({ who: state.who || 'manager', role: role, text: text, time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }), demo: !!demo, cut: !!cut, action: action || null });
     if (state.chat.length > 120) state.chat = state.chat.slice(-120);
     store.set(LS.chat, state.chat);
     renderChat();
@@ -959,7 +975,7 @@
 
   async function fetchModelList(key) {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
-      headers: { 'x-goog-api-key': key }
+      headers: { 'x-goog-api-key': key }, signal: abortSignal(15000)
     });
     const raw = await r.text().catch(() => '');
     if (!r.ok) {
@@ -1020,10 +1036,11 @@
     let r;
     try {
       r = await fetch(apiUrl(model, key), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abortSignal(15000)
       });
     } catch (e) {
       const nm = (e && e.name) || 'Error';
+      if (nm === 'AbortError') throw new Error('net|جوجل ماردتش في الوقت المناسب (١٥ ثانية). جرّب تاني.');
       const ms = (e && e.message) || 'فشل غير معروف';
       throw new Error('net|مش قادر أوصل لـ Gemini (شبكة أو CORS). ' + nm + ': ' + ms + ' · الموديل: ' + model);
     }
@@ -1432,15 +1449,17 @@
     try {
       const hist = state.chat.filter(x => x.text && (x.who || 'manager') === (state.who || 'manager')).slice(-12).map(x => ({ role: x.role, text: x.text }));
       hist.push({ role: 'user', text: 'كمّل الرد اللي قبل ده من حيث وقف بالظبط، بدون تكرار.' });
-      const r = await callGeminiFull(hist);
+      const r = await withTimeout(callGeminiFull(hist), 20000);
       m.text = (m.text || '') + (r.text ? '\n' + r.text : '');
       m.cut = !!r.truncated;
       store.set(LS.chat, state.chat);
     } catch (e) {
       console.warn('[hq] continue error', e && e.message);
-      toast('مش قدرت أكمّل الرد. جرّب تاني.');
+      toast(e && e.message === 'timeout' ? 'خد وقت أطول من ٢٠ ثانية. جرّب تاني.' : 'مش قدرت أكمّل الرد. جرّب تاني.');
+    } finally {
+      state.busy = false;
     }
-    state.busy = false; renderChat();
+    renderChat();
   }
 
   async function send(text) {
@@ -1454,42 +1473,56 @@
     pushMsg('user', text);
     state.busy = true; renderChat();
 
-    let reply;
-    if (state.key) {
-      try {
-        const hist = state.chat.filter(m => m.text && (m.who || 'manager') === (state.who || 'manager')).slice(-10).map(m => ({ role: m.role, text: m.text }));
-        const full = await callGeminiFull(hist);
-        reply = { text: full.text, cut: full.truncated };
-      } catch (e) {
-        console.warn('[hq] chat error', e && e.message);
-        const rawMsg = (e && e.message) || '';
-        const bar = rawMsg.indexOf('|');
-        const code = bar > -1 ? rawMsg.slice(0, bar) : rawMsg;
-        const detail = bar > -1 ? rawMsg.slice(bar + 1) : '';
-        const map = {
-          badkey: 'المفتاح اللي في الإعدادات مش مقبول من جوجل. راجع إنك نسخته كامل، أو اعمل مفتاح جديد من AI Studio وحطه تاني.',
-          quota: 'المفتاح وصل حد الاستخدام المجاني دلوقتي. استنى دقيقة وجرّب تاني.',
-          model: 'موديل Gemini مش متاح لحسابك في اللحظة دي. حدّث الصفحة وجرّب تاني، ولو فضلت المشكلة قوللي وأنا أظبط الموديل.',
-          net: 'مش قادر أوصل لـ Gemini. اتأكد إن النت شغال وجرّب تاني.',
-          nokey: 'مفيش مفتاح محفوظ. حطه من الإعدادات الأول.',
-          empty: 'جوجل مردتش بأي كلام. جرّب تكتب السؤال بشكل تاني.'
+    let reply = null;
+    try {
+      if (!state.key) {
+        /* مفيش مفتاح: رد فوري وواضح بدل ما المؤشر يلف */
+        reply = {
+          text: 'محتاج مفتاح Gemini عشان أرد عليك. المفتاح مجاني من Google AI Studio وبيتحفظ على جهازك بس — ضيفه من الإعدادات وأنا أرد على طول.',
+          action: { type: 'settings' }, quiet: true
         };
-        reply = { text: detail ? ('مش قدرت أكمّل الرد. التفاصيل: ' + detail) : (map[code] || 'جوجل ردت بخطأ مش متوقع. جرّب تاني بعد شوية، ولو فضلت المشكلة قوللي.'), err: true };
+      } else {
+        try {
+          const hist = state.chat.filter(m => m.text && (m.who || 'manager') === (state.who || 'manager')).slice(-10).map(m => ({ role: m.role, text: m.text }));
+          const full = await withTimeout(callGeminiFull(hist), 20000);
+          reply = { text: full.text, cut: full.truncated };
+        } catch (e) {
+          console.warn('[hq] chat error', e && e.message);
+          const rawMsg = (e && e.message) || '';
+          const bar = rawMsg.indexOf('|');
+          const code = bar > -1 ? rawMsg.slice(0, bar) : rawMsg;
+          const detail = bar > -1 ? rawMsg.slice(bar + 1) : '';
+          const map = {
+            badkey: 'المفتاح اللي في الإعدادات مش مقبول من جوجل. راجع إنك نسخته كامل، أو اعمل مفتاح جديد من AI Studio وحطه تاني.',
+            quota: 'المفتاح وصل حد الاستخدام المجاني دلوقتي. استنى دقيقة وجرّب تاني.',
+            model: 'موديل Gemini مش متاح لحسابك في اللحظة دي. حدّث الصفحة وجرّب تاني، ولو فضلت المشكلة قوللي وأنا أظبط الموديل.',
+            net: 'مش قادر أوصل لـ Gemini. اتأكد إن النت شغال وجرّب تاني.',
+            nokey: 'مفيش مفتاح محفوظ. حطه من الإعدادات الأول.',
+            empty: 'جوجل مردتش بأي كلام. جرّب تكتب السؤال بشكل تاني.',
+            timeout: 'معلش، ماردتش في الوقت المناسب (أكتر من ٢٠ ثانية). جرّب تاني بالزرار تحت، ولو بتتكرر اتأكد من النت.'
+          };
+          reply = {
+            text: detail ? ('مش قدرت أكمّل الرد. التفاصيل: ' + detail) : (map[code] || 'جوجل ردت بخطأ مش متوقع. جرّب تاني بعد شوية، ولو فضلت المشكلة قوللي.'),
+            err: true,
+            action: { type: 'retry', text: text }
+          };
+        }
       }
-    } else {
-      await new Promise(r => setTimeout(r, 420));
-      reply = demoReply(text);
+    } catch (e) {
+      console.warn('[hq] send error', e && e.message);
+      reply = { text: 'حصلت مشكلة وأنا بجهز الرد. جرّب تاني بالزرار تحت.', err: true, action: { type: 'retry', text: text } };
+    } finally {
+      state.busy = false;
     }
 
-    state.busy = false;
-    const parsed = extractTasks(reply.text || '');
+    const parsed = extractTasks((reply && reply.text) || '');
     (reply.tasks || []).concat(parsed.tasks).forEach(addTaskFromManager);
-    pushMsg('mgr', parsed.text || '…', reply.demo, reply.cut);
+    pushMsg('mgr', parsed.text || '…', reply.demo, reply.cut, reply.action);
     if (parsed.tasks.length || (reply.tasks || []).length) {
       renderTasks(); renderReports(); renderTeam();
       toast(manager.name + ' وزّع ' + num((reply.tasks || []).length + parsed.tasks.length) + ' مهمة على الفريق');
     }
-    speak(parsed.text, state.who);
+    if (!reply.quiet) speak(parsed.text, state.who);
   }
 
   /* ===================== أحداث ===================== */
@@ -1641,6 +1674,10 @@
       }
       const sug = e.target.closest('[data-sug]');
       if (sug) { send(sug.getAttribute('data-sug')); return; }
+      const op = e.target.closest('[data-open-settings]');
+      if (op) { closeChat(); selectTab('settings'); const ki = $('#keyIn'); if (ki) { ki.scrollIntoView({ behavior: 'smooth', block: 'center' }); ki.focus(); } return; }
+      const rt = e.target.closest('[data-retry]');
+      if (rt) { const mi = state.chat[+rt.getAttribute('data-retry')]; if (mi && mi.action && mi.action.text) send(mi.action.text); return; }
       const act = e.target.closest('[data-act]');
       if (act) {
         if (act.getAttribute('data-act') === 'close') { showDeskCard(null); return; }
