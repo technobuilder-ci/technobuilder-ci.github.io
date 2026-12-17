@@ -8,6 +8,9 @@
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.prototype.slice.call((r || document).querySelectorAll(s));
   const num = v => String(v).replace(/[0-9]/g, d => '٠١٢٣٤٥٦٧٨٩'[+d]);
+  const GATE = 'hq.unlocked.v1';
+  const TEAM = 'hq.team.session.v1';
+  const GATEAPI = ((C.teamGate && C.teamGate.api) || '').replace(/\/+$/, '');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------- تنسيق آمن لردود الشات (escape الأول، بعدها تنسيق بسيط) ---------- */
@@ -1786,9 +1789,6 @@
   }
 
   /* ===================== بوابة الفريق ===================== */
-  const GATE = 'hq.unlocked.v1';
-  const TEAM = 'hq.team.session.v1';
-  const GATEAPI = ((C.teamGate && C.teamGate.api) || '').replace(/\/+$/, '');
   function gateOpen() {
     const g = $('#gate');
     if (!g) return;
