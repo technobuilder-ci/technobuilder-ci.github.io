@@ -1836,7 +1836,9 @@
         return;
       }
       gateBusy(false);
-      gateMsg(r.status === 429 ? 'محاولات كتير — استنى ربع ساعة وجرب تاني.' : 'كلمة السر غلط.', true);
+      const why = (d && d.error) || '';
+      gateMsg(r.status === 429 ? 'محاولات كتير — استنى ربع ساعة وجرب تاني.' :
+        (why === 'not_configured' ? 'وضع الفريق لسه مش متفعّل — لازم صاحب الأكاديمية يحط كلمة السر الأول.' : 'كلمة السر غلط.'), true);
       if ($('#gatePass')) $('#gatePass').value = '';
     } catch (e) {
       gateBusy(false);
@@ -1937,7 +1939,9 @@
     const isApp = /(?:^|[?&])app=1(?:&|$)/.test(location.search || '');
     if (isApp) store.set(GATE, 1);
     if (!store.get(GATE, 0)) gateOpen();
-    else if (store.get(TEAM, null)) teamLoad();
+    else if (store.get(TEAM, null)) teamLoad().then(function (ok) {
+      if (!ok) { store.del(GATE); gateOpen(); toast('جلسة الفريق انتهت — ادخل كلمة السر تاني'); }
+    });
     if (!micSupported()) { const mb = $('#micBtn'); if (mb) mb.hidden = true; }
     renderTasks(); renderCourse(); renderReports(); renderTeam(); renderCompany(); renderSettings(); renderChat(); renderOutputs();
     remountScene();
