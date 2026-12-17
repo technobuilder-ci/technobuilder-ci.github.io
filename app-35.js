@@ -150,7 +150,8 @@
     busy: false,
     busySince: 0,
     team: false,
-    teamData: null
+    teamData: null,
+    lastErr: ''
   };
   manager.name = state.managerName;
 
@@ -612,6 +613,7 @@
           (hasKey ? '<button class="btn ghost sm" id="delKey" type="button">مسح المفتاح</button>' : '') +
           '<a class="link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">هات مفتاح مجاني ↗</a></div>' +
         '<div id="keyTestOut" class="ktest" hidden></div>' +
+        (state.lastErr ? '<p class="mono-sm" style="color:#b42318">آخر خطأ من جوجل: ' + esc(state.lastErr) + '</p>' : '') +
       '</div>' +
 
       '<div class="card"><h3>اسم المدير</h3>' +
@@ -958,7 +960,7 @@
   const MODELS_CACHE = 'hq.models.v2';
   const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash'];
   /* موديلات سريعة بالاسم الصريح — الأول أسرع واحد */
-  const FAST_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash-lite', 'gemini-3.8-flash'];
+  const FAST_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
   const MODELS_TTL = 6 * 60 * 60 * 1000;   /* ٦ ساعات */
 
   function scoreModel(n) {
@@ -1628,7 +1630,9 @@
       nokey: 'محتاج مفتاح Gemini من الإعدادات عشان أرد عليك.',
       empty: 'جوجل مردتش بأي كلام. جرّب تكتب السؤال بشكل تاني.'
     };
-    return map[code] || ('حصلت مشكلة وأنا بجيب الرد. جرّب تاني بالزرار تحت.' + (detail ? ' (' + detail + ')' : ''));
+    const base = map[code] || 'حصلت مشكلة وأنا بجيب الرد.';
+    const tail = detail ? (' · كود: ' + code + ' · رسالة جوجل: ' + detail) : '';
+    return base + tail;
   }
 
   async function send(text) {
@@ -1671,6 +1675,7 @@
           if (!live.text) throw new Error('empty|');
         } catch (e) {
           console.warn('[hq] chat error', e && e.message);
+          state.lastErr = errText(e);
           live.streaming = false;
           if (live.text) {
             live.cut = true;
