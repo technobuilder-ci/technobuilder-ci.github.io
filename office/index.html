@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="night" data-motion="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!-- build v36 -->
+<title>مكتب المشاريع — أحمد تكنو</title>
+<meta name="description" content="مكتب مشاريع أحمد تكنو: أوضة لكل مشروع، دورين، وكل موظف شغال على مشروعه.">
+<meta name="theme-color" content="#0a0d12">
+<link rel="manifest" href="manifest.json?v=32">
+<link rel="icon" href="icon-192-ac4fc9fe.png">
+<link rel="apple-touch-icon" href="icon-192-ac4fc9fe.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مكتب المشاريع">
+<link rel="stylesheet" href="style-33.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="hdr">
+    <div class="brand"><i class="dot"></i><b id="tTitle">مكتب المشاريع</b></div>
+    <div class="tools">
+      <button class="pill" id="btnMotion" hidden>▶ <span id="tMotion">شغّل الحركة</span></button>
+      <button class="ico sound" id="btnSound" type="button" aria-label="صوت المكتب" aria-pressed="true" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="waves" d="M15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/><path class="cross" d="m16 10 5 5m0-5-5 5"/></svg></button>
+      <button class="ico" id="btnTheme" aria-label="نهار / ليل"><span id="tTheme">☀</span></button>
+      <button class="ico lang" id="btnLang" aria-label="اللغة">EN</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <button class="entrystrip" id="entryStrip" aria-label="مبنى الشركة">
+      <img src="sc-ext-84313d65.webp" alt="" decoding="async">
+      <span class="elab"><b id="eName">مبنى الشركة — Techno Developer</b><i id="eGo">دخول ›</i></span>
+    </button>
+    <div class="scene" id="scene">
+      <img class="bg bgf" id="mfA" src="f1n-eacde989.webp" alt="مكتب المدير" decoding="async">
+      <img class="bg bgf" id="mfB" src="f1n-eacde989.webp" alt="" aria-hidden="true" decoding="async" style="opacity:0">
+      <img id="mfMotion" class="bg" hidden alt="" aria-hidden="true" decoding="async">
+      <div class="mfcut" id="mfcut" aria-hidden="true"></div>
+      <div class="wks" id="wks" aria-hidden="true"></div>
+
+      <div class="spill" aria-hidden="true"></div>
+      <div class="lites" id="lites" aria-hidden="true"></div>
+
+
+      <img class="walker" id="walker" src="walker-20e9fa7b.webp" alt="" aria-hidden="true" decoding="async">
+
+      <div class="hots" id="hots"></div>
+
+      <button class="bosschip" id="bosschip" aria-label="ملخص كل المشاريع">
+        <img src="mgr-face-8374951e.webp" alt="">
+        <span class="bc-t"><b id="bcName">أحمد عبد الفتاح</b><i id="bcSub">المدير — 10 مشاريع</i></span>
+      </button>
+    </div>
+    <p class="hint" id="hint">اضغط على أي أوضة تفتح المشروع ومهامه</p>
+    <div class="strip" id="strip"></div>
+    <div class="legend" id="legend">
+      <span id="lg1">الدور التاني: 01–05</span>
+      <span id="lg2">الدور الأرضي: 06–10</span>
+      <span id="lg3">ركن القهوة تحت</span>
+    </div>
+    <div class="tourwrap"><button class="tourbtn" id="btnTour">جولة في الشركة ›</button><button class="tourbtn" id="btnBreak">☕ ركن القهوة</button></div>
+  </main>
+
+  <footer class="foot">
+    <div class="fx o"><b id="fOpen">—</b><span id="fOpenL">مفتوحة</span></div>
+    <div class="fx d"><b id="fDone">—</b><span id="fDoneL">خلصت</span></div>
+    <div class="fx p"><b id="fPct">—</b><span id="fPctL">الإنجاز</span></div>
+    <button class="inst" id="btnInstall">ثبّت التطبيق</button>
+  </footer>
+
+  <div class="sheetwrap" id="sheetwrap" hidden>
+    <div class="veil" id="veil"></div>
+    <section class="sheet" id="sheet" role="dialog" aria-modal="true">
+      <div class="grab"></div>
+      <div class="sheethead">
+        <div class="sh-logo" id="shLogo">—</div>
+        <div class="sh-tt"><b id="shName">—</b><i id="shSub">—</i></div>
+        <button class="x" id="shClose" aria-label="إغلاق">✕</button>
+      </div>
+      <div class="sheetbody" id="shBody"></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+</div>
+<script src="data.js?v=32"></script>
+<script src="data-live.js?v=32"></script>
+<script src="app-36.js"></script>
+</body>
+</html>
