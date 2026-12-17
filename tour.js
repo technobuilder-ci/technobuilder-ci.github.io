@@ -462,9 +462,9 @@ window.HQTour = (function () {
       html += '<div class="t-p" data-p="' + c.id + '" style="--c:' + c.color + '">' +
         '<span class="t-p-fig">' +
           '<i class="t-p-sh"></i>' +
-          '<img class="t-p-im" src="img/crew/' + c.id + '.webp" alt="" decoding="async" draggable="false">' +
+          '<img class="t-p-im" data-src="img/crew/' + c.id + '.webp" alt="" decoding="async" loading="lazy" draggable="false">' +
           (WALKERS[c.id] ? [1, 2, 3, 4].map(function (f) {
-            return '<img class="t-p-fr" src="img/crew/' + c.id + '-' + f + '.webp" alt="" decoding="async" draggable="false">';
+            return '<img class="t-p-fr" data-src="img/crew/' + c.id + '-' + f + '.webp" alt="" decoding="async" loading="lazy" draggable="false">';
           }).join('') : '') +
         '</span>' +
         '<span class="t-p-n">' + esc(c.name) + '</span>' +
@@ -643,17 +643,44 @@ window.HQTour = (function () {
 
   /* ---------------------------- فتح/قفل ---------------------------- */
   function preload(done) {
-    var total = WALLS.length, n = 0, failed = 0;
+    var total = WALLS.length, n = 0, failed = 0, finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (loadEl) loadEl.hidden = true;
+      done(failed);
+    }
+    /* مش بنستنى كل الحيطان: أول حيطتين كفاية، وبعد ١.٥ ثانية نفتح على أي حال */
+    var guard = setTimeout(finish, 1500);
     WALLS.forEach(function (w) {
       var im = new Image();
+      im.decoding = 'async';
       im.onload = im.onerror = function () {
         n++;
         if (im.naturalWidth === 0) failed++;
-        if (loadEl) loadEl.querySelector('p').textContent = 'بنجهّز الجولة… ' + n + '/' + total;
-        if (n === total) done(failed);
+        if (loadEl && loadEl.querySelector('p')) loadEl.querySelector('p').textContent = 'بنجهّز الجولة… ' + n + '/' + total;
+        if (n >= 2) finish();
+        if (n === total) { clearTimeout(guard); finish(); }
       };
       im.src = w.src;
     });
+  }
+
+  var crewHydrated = false;
+  function hydrateCrew() {
+    if (crewHydrated || !crowdEl) return;
+    crewHydrated = true;
+    var imgs = [].slice.call(crowdEl.querySelectorAll('img[data-src]'));
+    var i = 0;
+    (function step() {
+      var end = Math.min(i + 4, imgs.length);
+      for (; i < end; i++) {
+        var im = imgs[i];
+        im.onerror = function () { this.style.visibility = 'hidden'; };
+        im.src = im.getAttribute('data-src');
+      }
+      if (i < imgs.length) setTimeout(step, 200);
+    })();
   }
 
   function open(o) {
@@ -679,6 +706,7 @@ window.HQTour = (function () {
       preload(function () { loaded = WALLS.length; loadEl.hidden = true; });
     }
     setTimeout(function () { try { vp.focus({ preventScroll: true }); } catch (e) { } }, 60);
+    setTimeout(hydrateCrew, 400);
     dirty = true; kick();
   }
 
