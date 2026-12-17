@@ -1559,6 +1559,14 @@
   }
 
   /* الرد بيتكتب لآخره. لو الشبكة قطعت، بنحاول تاني لوحدنا من غير ما نزعج المستخدم */
+  function joinOverlap(base, add) {
+    const max = Math.min(base.length, add.length, 600);
+    for (let k = max; k >= 8; k--) {
+      if (base.slice(-k) === add.slice(0, k)) return base + add.slice(k);
+    }
+    return base + add;
+  }
+
   async function streamChat(hist, onChunk) {
     const CONT = 'كمّل من حيث وقفت بالظبط، بدون ما تعيد أي كلمة كتبتها.';
     let text = '';
@@ -1566,6 +1574,7 @@
     let h = hist.slice();
     for (let round = 1; round <= 3; round++) {
       const ctrl = new AbortController();
+      let roundBuf = '';
       let idleT = setTimeout(function () { ctrl.abort(); }, 45000);
       const bump = function () {
         clearTimeout(idleT);
@@ -1574,11 +1583,17 @@
       try {
         const r = await callGeminiStream(h, { signal: ctrl.signal }, function (delta) {
           bump();
-          text += delta;
-          onChunk(delta);
+          if (round === 1) { text += delta; onChunk(delta); }
+          else { roundBuf += delta; }
         });
         clearTimeout(idleT);
         last = r;
+        if (round > 1 && roundBuf) {
+          const merged = joinOverlap(text, roundBuf);
+          const add = merged.slice(text.length);
+          text = merged;
+          if (add) onChunk(add);
+        }
         if (r.finishReason === 'MAX_TOKENS' || !r.finishReason) {
           if (!r.finishReason && !text) { if (round >= 3) return { text: text, finishReason: 'STOP' }; continue; }
           h = h.concat([{ role: 'model', text: text }, { role: 'user', text: CONT }]);

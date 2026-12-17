@@ -1,7 +1,7 @@
 /* أكاديمية تكنو — service worker بسيط: الصفحة تشتغل من الكاش لو النت قطع */
-const CACHE = 'techno-hq-v33-20261217';
+const CACHE = 'techno-hq-v34-20261217';
 const CORE = [
-  './', './index.html', './style.css?v=33', './fonts.css?v=33', './app.js?v=33', './scene2.js?v=33', './tour.js?v=33', './company.js?v=33', './course.js?v=33', './pi.js?v=33',
+  './', './index.html', './style.css?v=34', './fonts.css?v=34', './app.js?v=34', './scene2.js?v=34', './tour.js?v=34', './company.js?v=34', './course.js?v=34', './pi.js?v=34',
   './manifest.json', './img/office-wide-1280.webp', './img/office-mobile.webp', './icons/icon-192.png', './icons/icon-512.png',
   './icons/icon-maskable-512.png', './icons/apple-touch-icon.png',
   './fonts/SLXVc1nY6HkvangtZmpQdkhzfH5lkSscQyyS4J0.woff2', './fonts/SLXVc1nY6HkvangtZmpQdkhzfH5lkSscRiyS.woff2', './fonts/SLXVc1nY6HkvangtZmpQdkhzfH5lkSscSCyS4J0.woff2'
