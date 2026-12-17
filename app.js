@@ -957,6 +957,8 @@
   /* ---------- اختيار الموديل: من قايمة جوجل نفسها، مش اسم ثابت ---------- */
   const MODELS_CACHE = 'hq.models.v2';
   const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash'];
+  /* موديلات سريعة بالاسم الصريح — الأول أسرع واحد */
+  const FAST_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash-lite', 'gemini-3.8-flash'];
   const MODELS_TTL = 6 * 60 * 60 * 1000;   /* ٦ ساعات */
 
   function scoreModel(n) {
@@ -1446,19 +1448,20 @@
     const m = state.chat[idx];
     if (!m || state.busy) return;
     if (!state.key) { toast('محتاج مفتاح Gemini في الإعدادات عشان أكمّل.'); return; }
-    state.busy = true; renderChat();
+    state.busy = true; state.busySince = Date.now(); renderChat();
     try {
-      const hist = state.chat.filter(x => x.text && (x.who || 'manager') === (state.who || 'manager')).slice(-12).map(x => ({ role: x.role, text: x.text }));
+      const hist = state.chat.filter(function (x) { return x !== m && x.text && (x.who || 'manager') === (state.who || 'manager'); })
+        .slice(-10).map(function (x) { return { role: x.role, text: x.text }; });
+      if (m.text) hist.push({ role: 'model', text: m.text });
       hist.push({ role: 'user', text: 'كمّل الرد اللي قبل ده من حيث وقف بالظبط، بدون تكرار.' });
-      const r = await withTimeout(callGeminiFull(hist), 20000);
-      m.text = (m.text || '') + (r.text ? '\n' + r.text : '');
-      m.cut = !!r.truncated;
+      await streamChat(hist, function (d) { m.text += d; scheduleRender(); });
+      m.cut = false; m.action = null;
       store.set(LS.chat, state.chat);
     } catch (e) {
       console.warn('[hq] continue error', e && e.message);
-      toast(e && e.message === 'timeout' ? 'خد وقت أطول من ٢٠ ثانية. جرّب تاني.' : 'مش قدرت أكمّل الرد. جرّب تاني.');
+      toast('مش قدرت أكمّل الرد. جرّب تاني.');
     } finally {
-      state.busy = false;
+      state.busy = false; state.busySince = 0;
     }
     renderChat();
   }
@@ -1470,18 +1473,15 @@
     renderT = setTimeout(function () { renderT = 0; renderChat(); }, 140);
   }
   function busyNote() {
-    const el = (Date.now() - (state.busySince || Date.now())) / 1000;
-    if (el < 7) return 'بيفكر…';
-    if (el < 20) return 'لسه بيجهز الرد… (' + num(Math.round(el)) + ' ثانية)';
-    return 'الرد بياخد وقت — استنى شوية أو ابعت تاني';
+    return 'بيفكر…';
   }
 
-  async function streamGemini(model, key, body, onChunk) {
+  async function streamGemini(model, key, body, onChunk, outerSignal) {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model +
       ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(key);
     let r;
     try {
-      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abortSignal(22000) });
+      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: outerSignal || abortSignal(22000) });
     } catch (e) {
       const nm = (e && e.name) || 'Error';
       if (nm === 'AbortError') throw new Error('net|جوجل ماردتش في الوقت المناسب · الموديل: ' + model);
@@ -1526,16 +1526,18 @@
   async function callGeminiStream(history, opts, onChunk) {
     const key = cleanKey(state.key);
     if (!key) throw new Error('nokey');
-    const list = await resolveModels(key);
+    let list;
+    try { list = await resolveModels(key); } catch (e) { list = FALLBACK_MODELS.slice(); }
+    list = FAST_MODELS.concat(list.filter(function (m) { return FAST_MODELS.indexOf(m) === -1; })).slice(0, 4);
     const body = {
       system_instruction: { parts: [{ text: sysPrompt(state.who) }] },
       contents: history.map(function (m) { return { role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.text }] }; }),
-      generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: (opts && opts.maxTokens) || 2048, thinkingConfig: { thinkingBudget: 0 } }
+      generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: (opts && opts.maxTokens) || 1024, thinkingConfig: { thinkingBudget: 0 } }
     };
     let lastErr = null;
     for (const model of list) {
       try {
-        const out = await streamGemini(model, key, body, onChunk);
+        const out = await streamGemini(model, key, body, onChunk, (opts && opts.signal));
         if (out.text) { store.set('hq.model.v1', model); return out; }
         lastErr = new Error('empty|جوجل رجعت رد فاضي · الموديل: ' + model);
       } catch (e) {
@@ -1543,7 +1545,7 @@
         if (e.status === 400 && /thinking/i.test(e.gmsg || '')) {
           delete body.generationConfig.thinkingConfig;
           try {
-            const out2 = await streamGemini(model, key, body, onChunk);
+            const out2 = await streamGemini(model, key, body, onChunk, (opts && opts.signal));
             if (out2.text) { store.set('hq.model.v1', model); return out2; }
           } catch (e2) { e = e2; }
         }
@@ -1556,9 +1558,50 @@
     throw lastErr || new Error('model|كل الموديلات فشلت');
   }
 
+  /* الرد بيتكتب لآخره. لو الشبكة قطعت، بنحاول تاني لوحدنا من غير ما نزعج المستخدم */
+  async function streamChat(hist, onChunk) {
+    const CONT = 'كمّل من حيث وقفت بالظبط، بدون ما تعيد أي كلمة كتبتها.';
+    let text = '';
+    let last = null;
+    let h = hist.slice();
+    for (let round = 1; round <= 3; round++) {
+      const ctrl = new AbortController();
+      let idleT = setTimeout(function () { ctrl.abort(); }, 45000);
+      const bump = function () {
+        clearTimeout(idleT);
+        idleT = setTimeout(function () { ctrl.abort(); }, 45000);
+      };
+      try {
+        const r = await callGeminiStream(h, { signal: ctrl.signal }, function (delta) {
+          bump();
+          text += delta;
+          onChunk(delta);
+        });
+        clearTimeout(idleT);
+        last = r;
+        if (r.finishReason === 'MAX_TOKENS' || !r.finishReason) {
+          if (!r.finishReason && !text) { if (round >= 3) return { text: text, finishReason: 'STOP' }; continue; }
+          h = h.concat([{ role: 'model', text: text }, { role: 'user', text: CONT }]);
+          continue;
+        }
+        return { text: text, finishReason: r.finishReason };
+      } catch (e) {
+        clearTimeout(idleT);
+        console.warn('[hq] stream retry', round, e && e.message);
+        if (round >= 3) {
+          if (text) return { text: text, finishReason: 'CUT' };
+          throw e;
+        }
+        if (text) h = h.concat([{ role: 'model', text: text }, { role: 'user', text: CONT }]);
+        continue;
+      }
+    }
+    return { text: text, finishReason: (last && last.finishReason) || 'CUT' };
+  }
+
   function errText(e) {
     const rawMsg = (e && e.message) || '';
-    if (rawMsg === 'timeout') return 'معلش، الرد اتأخر أكتر من ٢٥ ثانية. جرّب تاني بالزرار تحت.';
+    if (rawMsg === 'timeout') return 'مش قادر أجيب الرد دلوقتي. جرّب تاني بالزرار تحت.';
     const bar = rawMsg.indexOf('|');
     const code = bar > -1 ? rawMsg.slice(0, bar) : rawMsg;
     const detail = bar > -1 ? rawMsg.slice(bar + 1) : '';
@@ -1604,20 +1647,19 @@
           const hist = state.chat
             .filter(function (m) { return m !== live && m.text && (m.who || 'manager') === (state.who || 'manager'); })
             .slice(-10).map(function (m) { return { role: m.role, text: m.text }; });
-          const r = await withTimeout(callGeminiStream(hist, {}, function (delta) {
+          await streamChat(hist, function (delta) {
             live.text += delta;
             scheduleRender();
-          }), 25000);
-          if (!live.text) live.text = (r && r.text) || '';
+          });
           live.streaming = false;
-          live.cut = !!(r && r.finishReason === 'MAX_TOKENS');
+          live.cut = false;
           if (!live.text) throw new Error('empty|');
         } catch (e) {
           console.warn('[hq] chat error', e && e.message);
           live.streaming = false;
           if (live.text) {
             live.cut = true;
-            live.action = { type: 'retry', text: text };
+            live.action = null;
           } else {
             state.chat = state.chat.filter(function (m) { return m !== live; });
             reply = { text: errText(e), err: true, action: { type: 'retry', text: text } };
