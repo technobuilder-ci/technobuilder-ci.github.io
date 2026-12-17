@@ -119,7 +119,7 @@
       state.tasks.push(task); made.push(task.id);
     });
     map[l.id] = made;
-    store.set(LS.lessonTasks, map); store.set(LS.tasks, state.tasks);
+    store.set(LS.lessonTasks, map); persistTasks();
     return made.length;
   }
 
@@ -144,7 +144,9 @@
     courseDone: store.get(LS.course, []),
     lessonTasks: store.get(LS.lessonTasks, {}),
     lesson: null,
-    busy: false
+    busy: false,
+    team: false,
+    teamData: null
   };
   manager.name = state.managerName;
 
@@ -154,7 +156,7 @@
       id: uid(), title: t.title, member: t.member || 'manager', status: t.status || 'waiting',
       created: todayISO(), due: i < 2 ? plusDays(-1) : plusDays(2 + i), demo: true
     }));
-    store.set(LS.tasks, state.tasks);
+    persistTasks();
   }
 
   /* ---------- أدوات ---------- */
@@ -234,6 +236,7 @@
   }
 
   function demoBanner() {
+    if (state.team) return teamBar();
     const anyDemo = state.tasks.some(t => t.demo);
     if (!anyDemo) return '';
     return '<div class="demo-flag">بيانات تجريبية — المهام اللي تحت مش شغل حقيقي. امسحها من الإعدادات أو ضيف مهامك.</div>';
@@ -252,7 +255,7 @@
     const p = courseProgress();
     const pct = Math.round(p.done / Math.max(1, p.total) * 100);
 
-    let html = (state.tasks.some(t => t.demo) ? '<div class="demo-flag">محسوبة على بيانات تجريبية — مفيش شغل حقيقي متسجل لسه.</div>' : '') +
+    let html = teamPanel() + (state.team ? '' : (state.tasks.some(t => t.demo) ? '<div class="demo-flag">محسوبة على بيانات تجريبية — مفيش شغل حقيقي متسجل لسه.</div>' : '')) +
       '<h2 class="sec-title">التقارير <span>أرقام من المهام والمخرجات</span></h2>' +
       '<div class="stats four">' +
         '<div class="stat ok"><b>' + num(done.length) + '</b><span>خلص</span></div>' +
@@ -626,7 +629,7 @@
         '<p class="mono-sm">' + esc(C.name || '') + ' · ' + num((C.services || []).length) + ' خدمة · ' + num(team.length) + ' وكلاء</p></div>' +
 
       '<div class="card"><h3>بوابة الفريق</h3>' +
-        '<p>كلمة سر واحدة للفريق كله. بتمنع الزائر العادي إنه يشوف الصفحة، لكنها مش حماية حقيقية: أي حد يفتح كود الصفحة يقدر يشوفها. للاستخدام الجدّي على Cloudflare Pages نستخدم Cloudflare Access أو Worker بمفتاح مخفي.</p>' +
+        '<p>كلمة سر واحدة للفريق كله، والسيرفر هو اللي بيتحقق منها. الكلمة نفسها مش موجودة في الصفحة ولا في الكود — محفوظة مشفّرة على السيرفر، وشغل الفريق (المهام والملاحظات) مبيوصلش للصفحة غير لما تكون داخل بكلمة السر الصح.</p>' +
         '<div class="row"><button class="btn ghost sm" id="lockNow" type="button">اقفل الصفحة دلوقتي</button></div></div>' +
 
       '<div class="card"><h3>المايك</h3>' +
@@ -1149,7 +1152,7 @@
     if (!cleanKey(state.key)) { toast('ضيف مفتاح Gemini في الإعدادات الأول، وبعدها اضغط «نفّذ».'); return; }
     const m = byId[t.member] || manager;
     RUNNING[id] = true;
-    t.status = 'working'; store.set(LS.tasks, state.tasks);
+    t.status = 'working'; persistTasks();
     renderTasks(); renderTeam(); renderReports();
     toast('بشتغل على المهمة…');
     try {
@@ -1212,7 +1215,7 @@
     o.status = st; store.set(LS.out, state.outputs);
     if (st === 'approved') {
       const t = state.tasks.filter(x => x.id === o.taskId)[0];
-      if (t) { t.status = 'done'; store.set(LS.tasks, state.tasks); renderTasks(); renderTeam(); }
+      if (t) { t.status = 'done'; persistTasks(); renderTasks(); renderTeam(); }
       toast('اتقفلت — المهمة بقت «خلصت»');
     } else { toast('اتسجّل مرفوض'); }
     renderOutputs();
@@ -1415,7 +1418,7 @@
     const status = ['working', 'waiting', 'done'].indexOf(t.status) > -1 ? t.status : 'waiting';
     if (!t.title) return;
     state.tasks.push({ id: uid(), title: String(t.title).slice(0, 140), member: member, status: status, created: todayISO(), due: plusDays(2), fromManager: true });
-    store.set(LS.tasks, state.tasks);
+    persistTasks();
   }
 
   async function continueReply(idx) {
@@ -1548,13 +1551,13 @@
         const id = cy.getAttribute('data-cycle');
         const t = state.tasks.find(x => x.id === id); if (!t) return;
         t.status = t.status === 'waiting' ? 'working' : t.status === 'working' ? 'done' : 'waiting';
-        store.set(LS.tasks, state.tasks); renderTasks(); renderReports(); renderTeam(); return;
+        persistTasks(); renderTasks(); renderReports(); renderTeam(); return;
       }
       const del = e.target.closest('[data-del]');
       if (del) {
         const id = del.getAttribute('data-del');
         state.tasks = state.tasks.filter(x => x.id !== id);
-        store.set(LS.tasks, state.tasks); renderTasks(); renderReports(); renderTeam(); return;
+        persistTasks(); renderTasks(); renderReports(); renderTeam(); return;
       }
       const add = e.target.closest('#addBtn');
       if (add) { addFromForm(); return; }
@@ -1736,7 +1739,8 @@
         const s = store.get(LS.set, {}); s.sound = state.sound; store.set(LS.set, s);
         renderSettings(); return;
       }
-      if (e.target.closest('#lockNow')) { store.del(GATE); gateOpen(); return; }
+      if (e.target.closest('#lockNow')) { store.del(GATE); store.del(TEAM); state.team = false; state.teamData = null; gateOpen(); return; }
+      if (e.target.closest('#teamLock') || e.target.closest('#teamLock2')) { store.del(GATE); store.del(TEAM); state.team = false; state.teamData = null; location.reload(); return; }
       if (e.target.closest('#resetAll')) {
         state.tasks = []; state.chat = [];
         store.set(LS.tasks, []); store.del(LS.chat);
@@ -1751,7 +1755,7 @@
     if (!title) { toast('اكتب عنوان المهمة الأول'); return; }
     const member = $('#newWho').value || (team[0] && team[0].id);
     state.tasks.push({ id: uid(), title: title, member: member, status: 'waiting', created: todayISO(), due: plusDays(2) });
-    store.set(LS.tasks, state.tasks);
+    persistTasks();
     $('#newTitle').value = '';
     renderTasks(); renderReports(); renderTeam();
     toast('المهمة اتضافت على ' + (byId[member] ? byId[member].name : 'الفريق'));
@@ -1766,7 +1770,7 @@
       id: uid(), title: t.title, member: t.member, status: t.status,
       created: todayISO(), due: plusDays(2), fromManager: true
     }));
-    store.set(LS.tasks, state.tasks);
+    persistTasks();
     renderTasks(); renderReports(); renderTeam();
     toast(manager.name + ' وزّع ' + num(fresh.length) + ' مهام على الفريق');
   }
@@ -1783,6 +1787,8 @@
 
   /* ===================== بوابة الفريق ===================== */
   const GATE = 'hq.unlocked.v1';
+  const TEAM = 'hq.team.session.v1';
+  const GATEAPI = ((C.teamGate && C.teamGate.api) || '').replace(/\/+$/, '');
   function gateOpen() {
     const g = $('#gate');
     if (!g) return;
@@ -1800,14 +1806,100 @@
       .toLowerCase();
   }
 
-  function gateCheck() {
-    const pass = C.teamPass || '';
-    const v = $('#gatePass').value || '';
-    if (!pass || normPass(v).replace(/-/g, '') === normPass(pass).replace(/-/g, '')) { store.set(GATE, 1); gateClose(); toast('أهلاً — دخلت المقر'); return; }
-    const e = $('#gateErr');
-    e.textContent = 'كلمة السر غلط. اكتبها حروف إنجليزي وأرقام والشرطة العادية (-) بين الكلمتين.';
-    e.className = 'gate-note err';
-    $('#gatePass').value = '';
+  function gateMsg(txt, isErr) {
+    const e = $('#gateErr'); if (!e) return;
+    e.textContent = txt || '';
+    e.className = 'gate-note' + (txt ? (isErr ? ' err' : '') : '');
+  }
+  function gateBusy(on) {
+    const b = $('#gateBtn'); if (b) { b.disabled = !!on; b.textContent = on ? 'بنتحقق…' : 'دخول وضع الفريق'; }
+  }
+
+  /* ---- جلسة الفريق: التوكن جاي من السيرفر، والشغل بيتحفظ عليه ---- */
+  async function gateCheck() {
+    const v = ($('#gatePass') && $('#gatePass').value) || '';
+    if (!GATEAPI) { gateMsg('بوابة الفريق مش متظبطة — كلم المدير.', true); return; }
+    if (!v.trim()) { gateMsg('اكتب كلمة السر الأول.', true); return; }
+    gateBusy(true); gateMsg('بنتحقق من السيرفر…', false);
+    try {
+      const r = await fetch(GATEAPI + '/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: v })
+      });
+      const d = await r.json().catch(function () { return {}; });
+      if (r.ok && d && d.ok && d.token) {
+        store.set(TEAM, { token: d.token, exp: d.exp || 0 });
+        store.set(GATE, 1);
+        const ok = await teamLoad();
+        gateBusy(false); gateMsg('', false); gateClose();
+        toast(ok ? 'أهلاً — دخلت وضع الفريق' : 'دخلت، بس شغل الفريق مش راضي ينزل من السيرفر');
+        return;
+      }
+      gateBusy(false);
+      gateMsg(r.status === 429 ? 'محاولات كتير — استنى ربع ساعة وجرب تاني.' : 'كلمة السر غلط.', true);
+      if ($('#gatePass')) $('#gatePass').value = '';
+    } catch (e) {
+      gateBusy(false);
+      gateMsg('مش قادر أوصل للسيرفر — اتأكد من النت وجرب تاني.', true);
+    }
+  }
+
+  async function teamLoad() {
+    const s = store.get(TEAM, null);
+    if (!s || !s.token || !GATEAPI) return false;
+    try {
+      const r = await fetch(GATEAPI + '/api/team', { headers: { 'Authorization': 'Bearer ' + s.token } });
+      if (!r.ok) { if (r.status === 401) store.del(TEAM); return false; }
+      const d = await r.json();
+      if (!d || !d.ok || !d.team) return false;
+      state.team = true;
+      state.teamData = d.team;
+      if (Array.isArray(d.team.tasks)) {
+        state.tasks = d.team.tasks.map(function (t) {
+          return { id: t.id, title: t.title, member: t.member, status: t.status, created: t.created, due: t.due, server: true };
+        });
+      }
+      renderTasks(); renderReports(); renderTeam();
+      return true;
+    } catch (e) { return false; }
+  }
+
+  let syncTimer = 0;
+  function syncTeamTasks() {
+    const s = store.get(TEAM, null);
+    if (!state.team || !s || !s.token || !GATEAPI) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () {
+      fetch(GATEAPI + '/api/tasks', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + s.token },
+        body: JSON.stringify({ tasks: state.tasks.map(function (t) {
+          return { id: t.id, title: t.title, member: t.member, status: t.status, created: t.created, due: t.due };
+        }) })
+      }).catch(function () {});
+    }, 400);
+  }
+
+  function persistTasks() {
+    store.set(LS.tasks, state.tasks);
+    syncTeamTasks();
+  }
+
+  function teamBar() {
+    if (!state.team) return '';
+    return '<div class="demo-flag" style="background:#e8f7ee;border-color:#9fd9b4;color:#14663a">وضع الفريق — الشغل محفوظ على السيرفر ومتزامن لكل الفريق. ' +
+      '<button class="btn ghost sm" id="teamLock" type="button" style="margin-inline-start:8px">اقفل</button></div>';
+  }
+
+  function teamPanel() {
+    if (!state.team) return '';
+    const d = state.teamData || {};
+    const notes = (d.notes || []).slice(-5).map(function (n) { return '<li>' + esc(n.text) + '</li>'; }).join('');
+    return '<div class="card"><h3>وضع الفريق</h3>' +
+      '<p class="mono-sm">داخل بكلمة سر الفريق. المهام والملاحظات هنا جاية من السيرفر، مش من الجهاز.</p>' +
+      (notes ? '<ul class="md-ul">' + notes + '</ul>' : '') +
+      (d.numbers ? '<p class="mono-sm">الأرقام الداخلية: ' + esc(JSON.stringify(d.numbers)) + '</p>' : '') +
+      '<div class="row"><button class="btn ghost sm" id="teamLock2" type="button">اقفل وضع الفريق</button></div></div>';
   }
 
   /* ===================== المايك ===================== */
@@ -1845,6 +1937,7 @@
     const isApp = /(?:^|[?&])app=1(?:&|$)/.test(location.search || '');
     if (isApp) store.set(GATE, 1);
     if (!store.get(GATE, 0)) gateOpen();
+    else if (store.get(TEAM, null)) teamLoad();
     if (!micSupported()) { const mb = $('#micBtn'); if (mb) mb.hidden = true; }
     renderTasks(); renderCourse(); renderReports(); renderTeam(); renderCompany(); renderSettings(); renderChat(); renderOutputs();
     remountScene();
