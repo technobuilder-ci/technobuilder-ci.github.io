@@ -185,13 +185,16 @@
     const hdrs = (opts && opts.headers) || {};
     const key = u.searchParams.get('key') || hdrs['x-goog-api-key'] || hdrs['X-Goog-Api-Key'] || '';
     if (!key) return null;
-    const path = u.pathname.replace(/^\/v1beta/, '');
-    if (path === '/models') return { mode: 'list', key: key };
+    const vm = u.pathname.match(/^\/(v1beta|v1)(\/.*)$/);
+    if (!vm) return null;
+    const api = vm[1];
+    const path = vm[2];
+    if (path === '/models') return { mode: 'list', api: api, key: key };
     const m = path.match(/^\/models\/([^:\/]+):(generateContent|streamGenerateContent)$/);
     if (!m) return null;
     let body = {};
     try { body = opts && opts.body ? JSON.parse(opts.body) : {}; } catch (e) { return null; }
-    return { mode: m[2] === 'streamGenerateContent' ? 'stream' : 'generate', model: decodeURIComponent(m[1]), key: key, body: body };
+    return { mode: m[2] === 'streamGenerateContent' ? 'stream' : 'generate', api: api, model: decodeURIComponent(m[1]), key: key, body: body };
   }
 
   /* الراوتر الأول، محاولة تانية، وبعدها المباشر. بترجع Response عادي. */
@@ -774,7 +777,7 @@
           (state.busy ? '' : ' <button class="btn ghost sm" type="button" data-continue="' + idxOf.get(m) + '">كمّل الرد</button>') + '</div>' : '') +
         (m.action && m.action.type === 'settings' ? '<div class="row"><button class="btn primary sm" type="button" data-open-settings="1">افتح الإعدادات</button></div>' : '') +
         (m.action && m.action.type === 'retry' ? '<div class="row"><button class="btn ghost sm" type="button" data-retry="' + idxOf.get(m) + '">حاول تاني</button></div>' : '') +
-        '<div class="meta">' + (m.demo ? '<span class="tag-demo">تجريبي</span>' : '') + esc(m.time || '') + '</div></div>';
+        '<div class="meta">' + (m.demo ? '<span class="tag-demo">تجريبي</span>' : '') + esc(m.time || '') + (m.model ? ' · ' + esc(m.model) : '') + '</div></div>';
     });
     if (state.busy) html += '<div class="msg mgr"><div class="typing"><i></i><i></i><i></i></div><div class="meta">' + esc(busyNote()) + '</div></div>';
     box.innerHTML = html;
@@ -809,8 +812,7 @@
     el.hidden = false;
     console.warn('[hq] voice', msg);
   }
-  /* صوت Gemini الطبيعي: الموديلات الرسمية لتحويل النص لكلام (من صفحة جوجل) */
-  const TTS_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+  /* صوت Gemini الطبيعي: مفيش أسماء ثابتة — بناخد أي موديل فيه tts من قايمة جوجل */
   const TTS_VOICE = 'Kore';
   let ttsAudio = null, ttsBusy = false;
 
@@ -860,6 +862,7 @@
     };
     let last = 'other';
     const ttsList = await resolveTtsModels(cleanKey(state.key));
+    if (!ttsList.length) throw new Error('model|مفيش موديل صوت (tts) في قايمة مفتاحك — هستخدم صوت الجهاز.');
     for (const model of ttsList) {
       let r;
       try {
@@ -1038,15 +1041,13 @@
 
   /* ---------- نداء Gemini ---------- */
   /* ---------- اختيار الموديل: من قايمة جوجل نفسها، مش اسم ثابت ---------- */
-  const MODELS_CACHE = 'hq.models.v2';
-  const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash'];
-  /* موديلات سريعة بالاسم الصريح — الأول أسرع واحد */
-  const FAST_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
-  const MODELS_TTL = 6 * 60 * 60 * 1000;   /* ٦ ساعات */
+  const MODELS_CACHE = 'hq.models.v3';
+  const MODELS_TTL = 30 * 60 * 1000;   /* نص ساعة — قايمة جوجل بتتغير */
+  /* مفيش أسماء موديلات مكتوبة هنا خالص: القايمة بتيجي من ListModels بمفتاح المستخدم */
+  let API_VER = 'v1beta';   /* بيتحول لـ v1 لو جوجل ردت 404 على v1beta */
 
   function scoreModel(n) {
     let s = 0;
-    if (n === 'gemini-flash-latest') s += 1000;
     if (/flash/.test(n)) s += 120;
     if (/lite/.test(n)) s -= 12;
     if (/tts|image|imagen|embedding|embed|aqa|vision|learnlm|gemma|veo/.test(n)) s -= 600;
@@ -1060,23 +1061,30 @@
   }
 
   async function fetchModelList(key) {
-    const r = await geminiFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
-      headers: { 'x-goog-api-key': key }
-    });
-    const raw = await r.text().catch(() => '');
-    if (!r.ok) {
-      let gmsg = '';
-      try { const j = JSON.parse(raw); gmsg = (j.error && j.error.message) || ''; } catch (e) { gmsg = raw.slice(0, 180); }
-      const err = new Error('list|HTTP ' + r.status + ' · ' + (gmsg || 'من غير رسالة'));
-      err.status = r.status; err.gmsg = gmsg;
-      throw err;
+    let pageToken = '';
+    let all = [];
+    for (let page = 0; page < 3; page++) {
+      const url = 'https://generativelanguage.googleapis.com/' + API_VER + '/models?pageSize=1000' + (pageToken ? ('&pageToken=' + encodeURIComponent(pageToken)) : '');
+      const r = await geminiFetch(url, { headers: { 'x-goog-api-key': key } });
+      const raw = await r.text().catch(() => '');
+      if (!r.ok) {
+        let gmsg = '';
+        try { const j = JSON.parse(raw); gmsg = (j.error && j.error.message) || ''; } catch (e) { gmsg = raw.slice(0, 180); }
+        const err = new Error('list|HTTP ' + r.status + ' · ' + (gmsg || 'من غير رسالة'));
+        err.status = r.status; err.gmsg = gmsg;
+        throw err;
+      }
+      let d = {};
+      try { d = JSON.parse(raw); } catch (e) { d = {}; }
+      (d.models || []).forEach(function (m) {
+        if ((m.supportedGenerationMethods || []).indexOf('generateContent') === -1) return;
+        const n = String(m.name || '').replace(/^models\//, '');
+        if (n && all.indexOf(n) === -1) all.push(n);
+      });
+      pageToken = d.nextPageToken || '';
+      if (!pageToken) break;
     }
-    let d = {};
-    try { d = JSON.parse(raw); } catch (e) { d = {}; }
-    return (d.models || [])
-      .filter(m => (m.supportedGenerationMethods || []).indexOf('generateContent') > -1)
-      .map(m => String(m.name || '').replace(/^models\//, ''))
-      .filter(Boolean);
+    return all;
   }
 
   /* بترجّع ترتيب الموديلات: الأول اللي اتأكد من قايمة جوجل، وبعده الاحتياطي */
@@ -1092,15 +1100,16 @@
         if (list && list.length) store.set(MODELS_CACHE, { at: Date.now(), list: list });
       } catch (e) {
         console.warn('[hq] list models failed', e.message);
-        if (e.status === 400 || e.status === 403) throw e;   /* مفتاح غلط — مفيش فايدة من الاحتياطي */
+        if (e.status === 400 || e.status === 403) throw e;   /* مفتاح غلط */
+        if (force) throw e;                                  /* الاختبار عايز رد جوجل نفسه، مش كاش */
         list = (cached && cached.list) || [];
-        source = 'fallback';
+        source = 'cache';
       }
     }
     const ranked = rankModels(list || []);
     const out = ranked.slice(0, 4);
-    FALLBACK_MODELS.forEach(m => { if (out.indexOf(m) === -1) out.push(m); });
     out.source = source;
+    out.all = list || [];
     return out;
   }
 
@@ -1109,19 +1118,22 @@
     let list = [];
     try { list = await resolveModels(key); } catch (e) { list = []; }
     const tts = list.filter(m => /tts/i.test(m));
-    const out = tts.length ? tts.slice(0, 3) : TTS_MODELS.slice();
-    return out;
+    return tts.slice(0, 3);
   }
 
 
-  function apiUrl(model, key) {
-    return 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(key);
+  function apiUrl(model, key, ver) {
+    return 'https://generativelanguage.googleapis.com/' + (ver || API_VER) + '/models/' + model + ':generateContent?key=' + encodeURIComponent(key);
   }
 
-  async function postGemini(model, key, body) {
+  function streamUrl(model, key, ver) {
+    return 'https://generativelanguage.googleapis.com/' + (ver || API_VER) + '/models/' + model + ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(key);
+  }
+
+  async function postGeminiOnce(model, key, body, ver) {
     let r;
     try {
-      r = await geminiFetch(apiUrl(model, key), {
+      r = await geminiFetch(apiUrl(model, key, ver), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
     } catch (e) {
@@ -1133,8 +1145,22 @@
     const gmsg = (data && data.error && data.error.message) || (raw ? raw.slice(0, 220) : '');
     if (r.ok) return data;
     const err = new Error('http|HTTP ' + r.status + ' · ' + (gmsg || 'من غير رسالة') + ' · الموديل: ' + model);
-    err.status = r.status; err.gmsg = gmsg; err.model = model;
+    err.status = r.status; err.gmsg = gmsg; err.model = model; err.ver = ver;
     throw err;
+  }
+
+  /* الاسم اللي جوجل رجّعته في القايمة هو اللي بنستخدمه. لو 404 على v1beta بنجرب نفس الاسم على v1 */
+  async function postGemini(model, key, body) {
+    try {
+      return await postGeminiOnce(model, key, body, API_VER);
+    } catch (e) {
+      if (e && e.status === 404) {
+        const other = (API_VER === 'v1' ? 'v1beta' : 'v1');
+        const d = await postGeminiOnce(model, key, body, other);
+        if (d) { API_VER = other; store.set('hq.apiver', other); return d; }
+      }
+      throw e;
+    }
   }
 
   async function callGemini(history, opts) {
@@ -1390,6 +1416,11 @@
         setTestOut('err', ex.title + ' (مش قدرت أجيب قايمة الموديلات)', ex.raw);
         return;
       }
+      if (!list || !list.length) {
+        setTestOut('err', 'جوجل رجّعت قايمة موديلات فاضية لمفتاحك — مفيش أي موديل بيدعم generateContent.',
+          'ListModels رجعت من غير ولا موديل. جرّب تعمل مفتاح جديد من AI Studio (نفس المشروع أو مشروع تاني).');
+        return;
+      }
       const body = { contents: [{ role: 'user', parts: [{ text: 'قول كلمة واحدة: تمام' }] }], generationConfig: { maxOutputTokens: 24 } };
       let lastErr = null, tried = [];
       for (const model of list) {
@@ -1423,7 +1454,8 @@
       }
       const ex = explainErr(lastErr);
       setTestOut('err', 'جرّبت ' + num(tried.length) + ' موديل من قايمة جوجل وكلهم فشلوا. ' + ex.title,
-        (ex.raw ? ex.raw + ' · ' : '') + 'اللي جرّبته: ' + tried.join(', '));
+        (ex.raw ? ex.raw + ' · ' : '') + 'اللي جرّبته: ' + tried.join(', ') +
+        ' · قايمة جوجل (' + num((list && list.all ? list.all.length : list.length)) + '): ' + (list && list.all ? list.all : list).slice(0, 8).join(', '));
     } catch (e) {
       const ex = explainErr(e);
       setTestOut('err', ex.title, ex.raw || String((e && e.message) || e));
@@ -1566,9 +1598,8 @@
     return 'بيفكر…';
   }
 
-  async function streamGemini(model, key, body, onChunk, outerSignal) {
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model +
-      ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(key);
+  async function streamGemini(model, key, body, onChunk, outerSignal, ver) {
+    const url = streamUrl(model, key, ver);
     let r;
     try {
       r = await geminiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: outerSignal });
@@ -1615,8 +1646,11 @@
     const key = cleanKey(state.key);
     if (!key) throw new Error('nokey');
     let list;
-    try { list = await resolveModels(key); } catch (e) { list = FALLBACK_MODELS.slice(); }
-    list = FAST_MODELS.concat(list.filter(function (m) { return FAST_MODELS.indexOf(m) === -1; })).slice(0, 4);
+    try { list = await resolveModels(key); } catch (e) { throw e; }
+    if (!list || !list.length) throw new Error('model|جوجل رجّعت قايمة موديلات فاضية لمفتاحك — مفيش موديل متاح دلوقتي.');
+    const saved = store.get('hq.model.v1', null);
+    if (saved && list.indexOf(saved) > -1) list = [saved].concat(list.filter(function (m) { return m !== saved; }));
+    list = list.slice(0, 4);
     const body = {
       system_instruction: { parts: [{ text: sysPrompt(state.who) }] },
       contents: history.map(function (m) { return { role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.text }] }; }),
@@ -1630,6 +1664,13 @@
         lastErr = new Error('empty|جوجل رجعت رد فاضي · الموديل: ' + model);
       } catch (e) {
         console.warn('[hq] stream', model, e && e.message);
+        if (e.status === 404) {
+          const other = (API_VER === 'v1' ? 'v1beta' : 'v1');
+          try {
+            const outV = await streamGemini(model, key, body, onChunk, (opts && opts.signal), other);
+            if (outV.text) { API_VER = other; store.set('hq.apiver', other); store.set('hq.model.v1', model); return outV; }
+          } catch (e4) { e = e4; }
+        }
         if (e.status === 400 && /thinking/i.test(e.gmsg || '')) {
           delete body.generationConfig.thinkingConfig;
           try {
@@ -1687,7 +1728,7 @@
           h = h.concat([{ role: 'model', text: text }, { role: 'user', text: CONT }]);
           continue;
         }
-        return { text: text, finishReason: r.finishReason };
+        return { text: text, finishReason: r.finishReason, model: r.model };
       } catch (e) {
         clearTimeout(idleT);
         console.warn('[hq] stream retry', round, e && e.message);
@@ -1699,7 +1740,7 @@
         continue;
       }
     }
-    return { text: text, finishReason: (last && last.finishReason) || 'CUT' };
+    return { text: text, finishReason: (last && last.finishReason) || 'CUT', model: (last && last.model) || '' };
   }
 
   function errText(e) {
@@ -1752,10 +1793,11 @@
           const hist = state.chat
             .filter(function (m) { return m !== live && m.text && (m.who || 'manager') === (state.who || 'manager'); })
             .slice(-10).map(function (m) { return { role: m.role, text: m.text }; });
-          await streamChat(hist, function (delta) {
+          const sres = await streamChat(hist, function (delta) {
             live.text += delta;
             scheduleRender();
           });
+          live.model = (sres && sres.model) || '';
           live.streaming = false;
           live.cut = false;
           if (!live.text) throw new Error('empty|');
