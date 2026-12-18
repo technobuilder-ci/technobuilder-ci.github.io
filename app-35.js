@@ -172,6 +172,87 @@
       return c.signal;
     } catch (e) { return undefined; }
   }
+
+  /* ---------- وسيط Cloudflare (راوتر مجاني) ---------- */
+  const RELAY_URL = 'https://academy-gemini-relay.wl2t01.workers.dev';
+  const GEM_TIMEOUT = 45000;
+
+  /* بيحوّل رابط جوجل المباشر لطلب راوتر؛ بيرجع null لو الرابط مش بتاع جوجل */
+  function geminiRelayRequest(url, opts) {
+    let u;
+    try { u = new URL(url, location.href); } catch (e) { return null; }
+    if (u.hostname !== 'generativelanguage.googleapis.com') return null;
+    const hdrs = (opts && opts.headers) || {};
+    const key = u.searchParams.get('key') || hdrs['x-goog-api-key'] || hdrs['X-Goog-Api-Key'] || '';
+    if (!key) return null;
+    const path = u.pathname.replace(/^\/v1beta/, '');
+    if (path === '/models') return { mode: 'list', key: key };
+    const m = path.match(/^\/models\/([^:\/]+):(generateContent|streamGenerateContent)$/);
+    if (!m) return null;
+    let body = {};
+    try { body = opts && opts.body ? JSON.parse(opts.body) : {}; } catch (e) { return null; }
+    return { mode: m[2] === 'streamGenerateContent' ? 'stream' : 'generate', model: decodeURIComponent(m[1]), key: key, body: body };
+  }
+
+  /* الراوتر الأول، محاولة تانية، وبعدها المباشر. بترجع Response عادي. */
+  async function geminiFetch(url, opts) {
+    const req = geminiRelayRequest(url, opts);
+    const base = opts || {};
+    const sig = function () { return base.signal || abortSignal(GEM_TIMEOUT); };
+    if (!req) {
+      const r = await fetch(url, Object.assign({}, base, { signal: sig() }));
+      try { r.__via = 'direct'; } catch (e) { }
+      return r;
+    }
+    const tried = [];
+    const relayOnce = async function (label) {
+      tried.push(label);
+      const r = await fetch(RELAY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+        signal: sig()
+      });
+      if (r.status >= 500) {
+        let t = '';
+        try { t = await r.text(); } catch (e) { t = ''; }
+        const err = new Error('relay5xx|HTTP ' + r.status + ' · ' + t.slice(0, 160));
+        err.status = r.status; err.gmsg = t.slice(0, 160); err.model = req.model || '';
+        throw err;
+      }
+      try { r.__via = 'relay'; } catch (e) { }
+      return r;
+    };
+    let lastErr = null;
+    for (const label of ['الراوتر', 'الراوتر (محاولة تانية)']) {
+      try { return await relayOnce(label); } catch (e) { lastErr = e; }
+    }
+    tried.push('مباشر');
+    try {
+      const r = await fetch(url, Object.assign({}, base, { signal: sig() }));
+      try { r.__via = 'direct'; } catch (e) { }
+      return r;
+    } catch (e) { lastErr = e; }
+    const nm = (lastErr && lastErr.name) || 'Error';
+    const ms = (lastErr && lastErr.message) || 'فشل غير معروف';
+    const what = nm === 'AbortError' ? ('مفيش رد في الوقت المناسب (' + Math.round(GEM_TIMEOUT / 1000) + ' ثانية)') : (nm + ': ' + ms);
+    const err = new Error('net|مش قادر أوصل لـ Gemini — ' + what + ' · جرّبت: ' + tried.join('، '));
+    err.paths = tried;
+    throw err;
+  }
+
+  /* بيحوّل أي خطأ شبكة لرسالة فيها المسار اللي وقع */
+  function netPathError(e, model) {
+    const msg = String((e && e.message) || '');
+    const tail = model ? (' · الموديل: ' + model) : '';
+    if (msg.indexOf('net|') === 0) {
+      const err = new Error(msg + tail);
+      err.paths = e && e.paths;
+      return err;
+    }
+    const nm = (e && e.name) || 'Error';
+    return new Error('net|مش قادر أوصل لـ Gemini. ' + nm + ': ' + msg + tail);
+  }
   function withTimeout(p, ms) {
     return new Promise(function (resolve, reject) {
       const t = setTimeout(function () { reject(new Error('timeout')); }, ms);
@@ -782,13 +863,13 @@
     for (const model of ttsList) {
       let r;
       try {
-        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        r = await geminiFetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey(state.key) },
           body: JSON.stringify(body)
         });
       } catch (e) {
-        throw new Error('net|مش قادر أوصل لـ Gemini للصوت (شبكة أو CORS). ' + ((e && e.name) || '') + ': ' + ((e && e.message) || '') + ' · الموديل: ' + model);
+        throw netPathError(e, model);
       }
       if (r.ok) {
         const j = await r.json();
@@ -979,8 +1060,8 @@
   }
 
   async function fetchModelList(key) {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
-      headers: { 'x-goog-api-key': key }, signal: abortSignal(15000)
+    const r = await geminiFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+      headers: { 'x-goog-api-key': key }
     });
     const raw = await r.text().catch(() => '');
     if (!r.ok) {
@@ -1040,14 +1121,11 @@
   async function postGemini(model, key, body) {
     let r;
     try {
-      r = await fetch(apiUrl(model, key), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abortSignal(15000)
+      r = await geminiFetch(apiUrl(model, key), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
     } catch (e) {
-      const nm = (e && e.name) || 'Error';
-      if (nm === 'AbortError') throw new Error('net|جوجل ماردتش في الوقت المناسب (١٥ ثانية). جرّب تاني.');
-      const ms = (e && e.message) || 'فشل غير معروف';
-      throw new Error('net|مش قادر أوصل لـ Gemini (شبكة أو CORS). ' + nm + ': ' + ms + ' · الموديل: ' + model);
+      throw netPathError(e, model);
     }
     let data = {};
     let raw = '';
@@ -1493,11 +1571,9 @@
       ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(key);
     let r;
     try {
-      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: outerSignal || abortSignal(22000) });
+      r = await geminiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: outerSignal });
     } catch (e) {
-      const nm = (e && e.name) || 'Error';
-      if (nm === 'AbortError') throw new Error('net|جوجل ماردتش في الوقت المناسب · الموديل: ' + model);
-      throw new Error('net|مش قادر أوصل لـ Gemini. ' + nm + ' · الموديل: ' + model);
+      throw netPathError(e, model);
     }
     if (!r.ok) {
       let raw = '';
