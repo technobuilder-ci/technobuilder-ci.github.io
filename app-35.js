@@ -1278,14 +1278,24 @@
     const status = e && e.status;
     const g = (e && e.gmsg) || '';
     const model = (e && e.model) || '';
-    let title = 'مش قادر أكمّل الطلب.';
+    const msg = String((e && e.message) || '');
+    const netLike = /fetch|network|load failed|NetworkError|Failed to fetch|CORS/i.test(msg);
+    let title;
     if (status === 400 && /api key not valid|invalid api key|api_key_invalid|API key not valid/i.test(g)) title = 'المفتاح مش مقبول من جوجل. راجع إنك نسخته كامل، أو اعمل مفتاح جديد.';
+    else if (status === 400 && /expired|renew the api key/i.test(g)) title = 'المفتاح منتهي عند جوجل. اعمل مفتاح جديد من AI Studio والصقه هنا.';
+    else if (status === 400 && /location|not supported for the api use|not available in your country/i.test(g)) title = 'جوجل رافضة الطلب من مكانك الجغرافي.';
     else if (status === 403) title = 'جوجل رفضت المفتاح (403). اتأكد إن المفتاح شغال ومفعّل عليه Gemini.';
     else if (status === 429) title = 'وصلت حد الاستخدام المجاني دلوقتي. استنى دقيقة وجرّب تاني.';
     else if (status === 404) title = 'جوجل مش لاقية الموديل ده (404). التطبيق هيجرّب موديل تاني متاح عندك.';
-    else if (/no longer available|deprecated|not found/i.test(g)) title = 'الموديل ده اتشال من جوجل. التطبيق بيختار موديل متاح تلقائيًا.';
-    else if (/fetch|network|load failed/i.test(String((e && e.message) || ''))) title = 'النت قطع أو جوجل مش متاح دلوقتي.';
-    const raw = [status ? ('HTTP ' + status) : '', g, model ? ('الموديل: ' + model) : ''].filter(Boolean).join(' · ');
+    else if (status) title = 'جوجل ردّت بكود ' + status + (g ? ': ' + g : ' من غير رسالة.');
+    else if (netLike) title = 'الطلب مخرجش من المتصفح أصلًا (شبكة أو حجب). ' + (msg || 'من غير تفاصيل');
+    else title = 'الطلب فشل قبل ما يوصل لجوجل: ' + (msg || 'من غير تفاصيل');
+    const raw = [
+      status ? ('كود الحالة: HTTP ' + status) : 'كود الحالة: مفيش رد من جوجل',
+      g ? ('رسالة جوجل: ' + g) : '',
+      model ? ('الموديل: ' + model) : '',
+      msg ? ('تفاصيل المتصفح: ' + msg) : ''
+    ].filter(Boolean).join(' · ');
     return { title: title, raw: raw };
   }
 
